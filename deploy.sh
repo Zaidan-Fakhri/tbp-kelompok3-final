@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Versi: Milestone 2 - Kelompok 3 (Zaidan Fakhri)
+# Versi: Milestone 3 - Kelompok 3
 # deploy.sh - Master Idempotent Installer
 set -euo pipefail
 IFS=$'\n\t'
@@ -20,7 +20,6 @@ echo "[INFO] Memulai deployment..."
 
 # 1. Deteksi distro
 if [ -f /etc/os-release ]; then
-# shellcheck source=/etc/os-release
   . /etc/os-release
   OS_ID=$ID
 else
@@ -29,7 +28,7 @@ else
 fi
 
 case "$OS_ID" in
-  rhel|rocky|almalinux|fedora)
+  rhel|rocky|almalinux|centos|fedora)
     echo "[INFO] Terdeteksi keluarga RHEL: $OS_ID"
     ;;
   ubuntu|debian)
@@ -44,21 +43,44 @@ esac
 export OS_ID
 export DEPLOY_ROOT="$SCRIPT_DIR"
 
-# 2. Jalankan modul secara berurutan
-MODULES=(
-  "$SCRIPT_DIR/scripts/01_setup_users.sh"
-  "$SCRIPT_DIR/scripts/02_install_deps.sh"
-  "$SCRIPT_DIR/scripts/03_configure_sec.sh"
-  "$SCRIPT_DIR/scripts/04_deploy_services.sh"
+# 2. Daftar modul (urutan penting)
+# REQUIRED: wajib ada, deployment berhenti jika hilang.
+REQUIRED_MODULES=(
+  "scripts/01_setup_users.sh"
+  "scripts/02_install_deps.sh"
+  "scripts/03_configure_sec.sh"
+  "scripts/04_deploy_services.sh"
+)
+# OPTIONAL: modul Milestone 3, dilewati dengan peringatan jika belum ada.
+# 05 = isolasi jaringan dan database, 06 = FIM dan logrotate (HARUS paling akhir,
+# agar baseline hash dibuat setelah semua konfigurasi selesai).
+# Pindahkan keduanya ke REQUIRED_MODULES setelah merge ke main.
+OPTIONAL_MODULES=(
+  "scripts/05_network_isolation.sh"
+  "scripts/06_fim_logrotate.sh"
 )
 
-for module in "${MODULES[@]}"; do
-  if [ ! -f "$module" ]; then
-    echo "[ERROR] Modul tidak ditemukan: $module" >&2
-    exit 1
-  fi
+run_module() {
+  local module="$SCRIPT_DIR/$1"
   echo "[INFO] Menjalankan $(basename "$module") ..."
   bash "$module"
+}
+
+for rel in "${REQUIRED_MODULES[@]}"; do
+  if [ ! -f "$SCRIPT_DIR/$rel" ]; then
+    echo "[ERROR] Modul wajib tidak ditemukan: $rel" >&2
+    exit 1
+  fi
+  run_module "$rel"
 done
 
+for rel in "${OPTIONAL_MODULES[@]}"; do
+  if [ -f "$SCRIPT_DIR/$rel" ]; then
+    run_module "$rel"
+  else
+    echo "[WARN] Modul opsional belum ada, dilewati: $rel"
+  fi
+done
+
+echo "[INFO] Durasi total: ${SECONDS} detik"
 echo "[SUCCESS] Deployment selesai."
