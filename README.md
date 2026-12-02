@@ -1,6 +1,6 @@
 # Arsitektur Multi-Tier & Otomasi Bash
 
-Proyek Team-Based Milestone 2 (UK5) mata kuliah Praktikum Sistem Operasi, Sekolah Vokasi UNS.
+Proyek Team-Based UK5 (Milestone 2 dan Milestone 3) mata kuliah Praktikum Sistem Operasi, Sekolah Vokasi UNS.
 Satu perintah, `./deploy.sh`, menyiapkan seluruh server web (gateway Nginx, aplikasi backend
 sebagai service systemd, dan database MariaDB) secara otomatis dan **idempoten**: dijalankan
 sekali atau berkali-kali, keadaan akhir sistem tetap sama dan tidak error.
@@ -56,20 +56,25 @@ bash tests/health_check.sh
 
 ```text
 project-root/
-├── README.md                  # Arsitektur & Quick Start
-├── deploy.sh                  # Master Idempotent Installer
-├── env.example                # Template environment variable
+├── README.md                    # Arsitektur & Quick Start
+├── deploy.sh                    # Master Idempotent Installer
+├── env.example                  # Template environment variable
+├── app/
+│   └── app.py                   # Backend sederhana (127.0.0.1:8000)
 ├── systemd/
-│   └── webapp.service         # Custom systemd unit
+│   └── webapp.service           # Custom systemd unit (sandboxed)
 ├── configs/
-│   ├── nginx.conf.template    # Template Nginx reverse proxy (envsubst)
-│   └── database.cnf           # Database hardening config
+│   └── nginx.conf.template      # Template Nginx reverse proxy (envsubst)
 ├── scripts/
-│   ├── 01_setup_users.sh      # Provisioning user, group, direktori
-│   ├── 02_install_deps.sh     # Instalasi paket (RHEL & Debian/Ubuntu)
-│   └── 03_configure_sec.sh    # Firewall, SELinux, bind-address database
+│   ├── 01_setup_users.sh        # Provisioning user, group, direktori
+│   ├── 02_install_deps.sh       # Instalasi paket (RHEL & Debian/Ubuntu)
+│   ├── 03_configure_sec.sh      # Firewall, SELinux, bind-address database
+│   ├── 04_deploy_services.sh    # Pasang app.py, unit systemd, konfigurasi Nginx
+│   ├── 05_network_isolation.sh  # (Milestone 3) Isolasi jaringan dan database
+│   └── 06_fim_logrotate.sh      # (Milestone 3) File integrity monitoring & logrotate
 └── tests/
-    └── health_check.sh        # Smoke test & load test ringan
+    ├── health_check.sh          # Smoke test & load test ringan
+    └── replication_audit.sh     # (Milestone 3) Audit replikasi untuk tim lain
 ```
 
 ## Menguji Idempotensi
@@ -94,6 +99,27 @@ mengubah firewall, SELinux, maupun konfigurasi database.
 | SELinux | Boolean `httpd_can_network_connect=on` | tidak berlaku |
 | Database | `bind-address = 127.0.0.1` di konfigurasi MariaDB | sama |
 
+## Milestone 3: Network Isolation & Peer Testing
+
+Milestone 3 menambah isolasi jaringan, hardening otomatis, file integrity monitoring (FIM),
+dan pengujian silang antar-tim. `deploy.sh` menjalankan modul 01 sampai 04 sebagai modul wajib.
+Modul 05 dan 06 bersifat opsional: jika filenya belum ada, `deploy.sh` mencetak `[WARN]`
+lalu melanjutkan, dan otomatis menjalankannya begitu file tersebut tersedia. Modul 06 selalu
+dijalankan paling akhir agar baseline FIM dibuat setelah semua konfigurasi selesai.
+
+| Komponen | Fungsi | Status |
+|---|---|---|
+| `scripts/05_network_isolation.sh` | `bind-address` 127.0.0.1, zona firewalld, SSH key-only (kondisional) | Dalam pengerjaan |
+| `scripts/06_fim_logrotate.sh` | Baseline SHA-256, pengecekan berkala via cron, logrotate 30 hari | Dalam pengerjaan |
+| `tests/chaos_test.sh` | Injeksi kegagalan (kill proses, database, file sementara) | Dalam pengerjaan |
+| `tests/replication_audit.sh` | Menjalankan `deploy.sh` tim lain dua kali, mencatat durasi dan exit code | Selesai |
+
+Menjalankan audit replikasi pada repositori tim lain (gunakan VM bersih):
+
+```bash
+sudo bash tests/replication_audit.sh ~/repo-tim-lain deploy.sh
+```
+
 ## Pemeriksaan Kualitas
 
 ```bash
@@ -108,9 +134,9 @@ bash tests/health_check.sh
 
 Kelompok 3, Program Studi Sarjana Terapan Teknologi Informasi dan Kecerdasan Artifisial, Sekolah Vokasi UNS.
 
-| No | Anggota | Peran |
-|---|---|---|
-| 1 | Muhammad Zaidan Fakhri | Integrator & Master Installer |
-| 2 | Muhammad Fatih | Provisioning & Dependensi |
-| 3 | Nauval Fadil Barata | Systemd & Gateway Nginx |
-| 4 | Octa Fitria Aziza | Keamanan, Dokumentasi & QA |
+| No | Anggota | Peran Milestone 2 | Peran Milestone 3 |
+|---|---|---|---|
+| 1 | Muhammad Zaidan Fakhri | Integrator & Master Installer | Integrator & Koordinator Audit |
+| 2 | Muhammad Fatih | Provisioning & Dependensi | Network & Database Isolation |
+| 3 | Nauval Fadil Barata | Systemd & Gateway Nginx | Resilience & Chaos Testing |
+| 4 | Octa Fitria Aziza | Keamanan, Dokumentasi & QA | Hardening, FIM & QA |
