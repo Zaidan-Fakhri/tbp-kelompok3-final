@@ -35,16 +35,19 @@ Prinsip desain:
 
 ## Quick Start
 
-```bash
-# 1. Salin template environment, lalu isi nilainya (DB_NAME, DB_USER, DB_PASS, dst.)
-cp env.example .env
-chmod 0600 .env
-nano .env
+Satu perintah, tanpa input apa pun (zero-touch):
 
-# 2. Jalankan master installer
+```bash
+git clone https://github.com/Zaidan-Fakhri/tbp-kelompok3-final.git
+cd tbp-kelompok3-final
 chmod +x deploy.sh
-./deploy.sh
+sudo ./deploy.sh
 ```
+
+Pada deployment pertama, jika file `.env` belum ada, `scripts/02_install_deps.sh` membuatnya
+otomatis dari `env.example` dan mengisi `DB_PASS` dengan password acak (izin file `0600`).
+Database dan user aplikasi juga dibuat otomatis dari nilai di `.env`. Untuk memakai nilai
+sendiri, salin `env.example` menjadi `.env` dan isi sebelum menjalankan `deploy.sh`.
 
 Setelah selesai, jalankan pengujian otomatis:
 
@@ -83,12 +86,12 @@ Jalankan installer **dua kali berturut-turut** pada VM yang bersih. Keduanya har
 tanpa error (exit code 0) dan run kedua tidak boleh menduplikasi konfigurasi apa pun.
 
 ```bash
-./deploy.sh; echo "Run 1 exit code: $?"
-./deploy.sh; echo "Run 2 exit code: $?"
+sudo ./deploy.sh; echo "Run 1 exit code: $?"
+sudo ./deploy.sh; echo "Run 2 exit code: $?"
 bash tests/health_check.sh
 ```
 
-Pada run kedua, skrip keamanan hanya mencetak pesan `[INFO] ... sudah ...` dan tidak
+Pada run kedua, `.env` tidak dibuat ulang (password tetap sama), database tetap siap, dan skrip keamanan hanya mencetak pesan `[INFO] ... sudah ...` dan tidak
 mengubah firewall, SELinux, maupun konfigurasi database.
 
 ## Keamanan yang Diterapkan (`scripts/03_configure_sec.sh`)
