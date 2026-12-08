@@ -73,9 +73,15 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s - %s", self.address_string(), fmt % args)
 
 
+class WebServer(ThreadingHTTPServer):
+    """Backlog besar agar 100 koneksi serentak tidak ditolak/terlambat (default hanya 5)."""
+
+    request_queue_size = 128
+    daemon_threads = True
+
+
 def main():
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    server.daemon_threads = True
+    server = WebServer((HOST, PORT), Handler)
     log.info("Webapp listen di %s:%s", HOST, PORT)
     try:
         server.serve_forever()
