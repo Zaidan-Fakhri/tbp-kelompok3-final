@@ -31,8 +31,13 @@ configure_firewall_rhel() {
     run dnf install -y firewalld
   fi
   run systemctl enable --now firewalld
-  run firewall-cmd --permanent --add-service=http
-  run firewall-cmd --reload
+  if run firewall-cmd --permanent --query-service=http >/dev/null 2>&1; then
+    info "Layanan HTTP sudah diizinkan di konfigurasi permanen."
+  else
+    run firewall-cmd --permanent --add-service=http >/dev/null
+    run firewall-cmd --reload >/dev/null
+    ok "Layanan HTTP diizinkan di firewalld."
+  fi
 }
 
 configure_selinux() {
@@ -60,13 +65,21 @@ configure_db_bind() {
   fi
   [ -f "$cnf" ] || return 0
   
-  if grep -q "bind-address" "$cnf"; then
-    run sed -i -E "s|^[[:space:]]*bind-address[[:space:]*=.*|bind-address = ${want}|" "$cnf"
+  # Sudah sesuai: jangan ubah file dan jangan restart database
+  if grep -Eq "^[[:space:]]*bind-address[[:space:]]*=[[:space:]]*${want}[[:space:]]*$" "$cnf"; then
+    info "bind-address sudah ${want}; tidak ada perubahan."
+    return 0
+  fi
+
+  if grep -Eq "^[[:space:]]*bind-address" "$cnf"; then
+    run sed -i -E "s|^[[:space:]]*bind-address[[:space:]]*=.*|bind-address = ${want}|" "$cnf"
   else
     printf '\n[mysqld]\nbind-address = %s\n' "$want" | run tee -a "$cnf" >/dev/null
   fi
+  ok "bind-address diatur ke ${want} di ${cnf}."
   if systemctl is-active --quiet mariadb; then
     run systemctl restart mariadb
+    info "mariadb di-restart agar konfigurasi baru berlaku."
   fi
 }
 
