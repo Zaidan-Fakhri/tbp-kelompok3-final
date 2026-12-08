@@ -1,102 +1,180 @@
 #!/usr/bin/env bash
+# 04_deploy_services.sh: pasang app, unit systemd, konfigurasi Nginx, halaman 50x.
 set -euo pipefail
 
-: "${DEPLOY_ROOT:?DEPLOY_ROOT belum di-export oleh deploy.sh}"
-: "${OS_ID:?OS_ID belum di-export oleh deploy.sh}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-info()    { echo "[INFO] $*"; }
-success() { echo "[SUCCESS] $*"; }
-warn()    { echo "[WARN] $*" >&2; }
-error()   { echo "[ERROR] $*" >&2; }
+APP_DIR="/opt/webapp"
+UNIT_DST="/etc/systemd/system/webapp.service"
+NGINX_CONF_DST="/etc/nginx/conf.d/webapp.conf"
+ERR_PAGE_SRC="${REPO_ROOT}/configs/50x.html"
+ERR_PAGE_DST="/usr/share/nginx/html/50x.html"
+APP_PORT="${APP_PORT:-8000}"
 
-# Jalankan sebagai root: langsung jika sudah root, via sudo jika bukan.
-run_root() {
-  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+APP_CHANGED=0
+UNIT_CHANGED=0
+NGINX_CHANGED=0
+NGINX_BACKUP=""
+
+log_info()    { printf '[INFO] %s\n' "$*"; }
+log_success() { printf '[SUCCESS] %s\n' "$*"; }
+log_warn()    { printf '[WARN] %s\n' "$*" >&2; }
+log_error()   { printf '[ERROR] %s\n' "$*" >&2; }
+
+if [[ ${EUID} -ne 0 ]]; then
+    log_error "Jalankan sebagai root (sudo)."
+    exit 1
+fi
+
+# Salin src -> dst hanya jika berbeda. Return 0 = berubah, 1 = sama.
+install_if_different() {
+    local src="$1" dst="$2" mode="$3" owner="${4:-root:root}"
+    if [[ -f "${dst}" ]] && cmp -s "${src}" "${dst}"; then
+        return 1
+    fi
+    install -D -m "${mode}" -o "${owner%%:*}" -g "${owner##*:}" "${src}" "${dst}"
+    return 0
 }
 
-SERVICE_SRC="${DEPLOY_ROOT}/systemd/webapp.service"
-SERVICE_DST="/etc/systemd/system/webapp.service"
-NGINX_TPL="${DEPLOY_ROOT}/configs/nginx.conf.template"
-NGINX_DST="/etc/nginx/conf.d/webapp.conf"
-APP_SRC="${DEPLOY_ROOT}/app/app.py"
-APP_FILE="/var/www/webapp/app.py"
+relabel_selinux() {
+    local path="$1"
+    if command -v restorecon >/dev/null 2>&1; then
+        restorecon -F "${path}" || log_warn "restorecon gagal untuk ${path}"
+    fi
+}
 
-# --- Muat .env ---
-if [ ! -f "${DEPLOY_ROOT}/.env" ]; then
-  error ".env tidak ditemukan. Salin dari env.example"
-  exit 1
-fi
-set -a
-# shellcheck source=/dev/null
-source "${DEPLOY_ROOT}/.env"
-set +a
-: "${APP_PORT:?APP_PORT belum diisi di .env}"
-: "${DOMAIN_NAME:?DOMAIN_NAME belum diisi di .env}"
+deploy_app() {
+    if install_if_different "${REPO_ROOT}/app/app.py" "${APP_DIR}/app.py" 0644 "root:webapp"; then
+        APP_CHANGED=1
+        log_success "app.py dipasang/diperbarui."
+    else
+        log_info "app.py sudah sama, dilewati."
+    fi
+}
 
-# --- Pastikan envsubst tersedia (paket gettext) ---
-if ! command -v envsubst >/dev/null 2>&1; then
-  info "Memasang gettext untuk envsubst..."
-  case "${OS_ID}" in
-    rhel|rocky|almalinux|fedora) run_root dnf install -y gettext ;;
-    ubuntu|debian) run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y gettext-base ;;
-    *) error "OS_ID tidak didukung: ${OS_ID}"; exit 1 ;;
-  esac
-fi
+deploy_unit() {
+    if install_if_different "${REPO_ROOT}/systemd/webapp.service" "${UNIT_DST}" 0644; then
+        UNIT_CHANGED=1
+        log_success "Unit webapp.service dipasang/diperbarui."
+    else
+        log_info "Unit webapp.service sudah sama, dilewati."
+    fi
+}
 
-# --- 1. Pasang unit systemd (hanya jika berbeda) ---
-unit_changed=0
-if ! run_root cmp -s "${SERVICE_SRC}" "${SERVICE_DST}"; then
-  run_root install -m 0644 "${SERVICE_SRC}" "${SERVICE_DST}"
-  run_root systemctl daemon-reload
-  unit_changed=1
-  success "webapp.service dipasang/diperbarui"
-else
-  info "webapp.service sudah sesuai"
-fi
+# Salin 50x.html hanya jika isinya berbeda (cmp -s).
+deploy_error_page() {
+    if [[ ! -f "${ERR_PAGE_SRC}" ]]; then
+        log_error "File ${ERR_PAGE_SRC} tidak ditemukan."
+        return 1
+    fi
+    install -d -m 0755 "$(dirname "${ERR_PAGE_DST}")"
+    if [[ -f "${ERR_PAGE_DST}" ]] && cmp -s "${ERR_PAGE_SRC}" "${ERR_PAGE_DST}"; then
+        log_info "50x.html sudah sama, dilewati."
+        return 0
+    fi
+    install -m 0644 -o root -g root "${ERR_PAGE_SRC}" "${ERR_PAGE_DST}"
+    relabel_selinux "${ERR_PAGE_DST}"
+    NGINX_CHANGED=1
+    log_success "50x.html disalin ke ${ERR_PAGE_DST}."
+}
 
-# --- 2. Render template Nginx (tulis hanya jika berbeda) ---
-tmp="$(mktemp)"
-trap 'rm -f "${tmp}"' EXIT
-# shellcheck disable=SC2016
-envsubst '${APP_PORT} ${DOMAIN_NAME}' < "${NGINX_TPL}" > "${tmp}"
+# Ubuntu: matikan site bawaan agar tidak bentrok default_server.
+disable_default_site() {
+    local link="/etc/nginx/sites-enabled/default"
+    if [[ -L "${link}" || -e "${link}" ]]; then
+        rm -f "${link}"
+        NGINX_CHANGED=1
+        log_success "Site bawaan Nginx (sites-enabled/default) dinonaktifkan."
+    else
+        log_info "Site bawaan Nginx tidak aktif, dilewati."
+    fi
+}
 
-if ! run_root cmp -s "${tmp}" "${NGINX_DST}"; then
-  run_root tee "${NGINX_DST}" < "${tmp}" >/dev/null
-  success "Konfigurasi Nginx ditulis ke ${NGINX_DST}"
-else
-  info "Konfigurasi Nginx sudah sesuai"
-fi
+deploy_nginx_conf() {
+    local rendered
+    rendered="$(mktemp)"
+    # Hanya ${APP_PORT} yang disubstitusi; variabel Nginx tidak disentuh.
+    # shellcheck disable=SC2016
+    APP_PORT="${APP_PORT}" envsubst '${APP_PORT}' \
+        < "${REPO_ROOT}/configs/nginx.conf.template" > "${rendered}"
 
-# --- 3. Validasi sebelum reload ---
-if ! run_root nginx -t; then
-  error "nginx -t gagal, periksa ${NGINX_DST}"
-  exit 1
-fi
+    if [[ -f "${NGINX_CONF_DST}" ]] && cmp -s "${rendered}" "${NGINX_CONF_DST}"; then
+        log_info "Konfigurasi Nginx sudah sama, dilewati."
+        rm -f "${rendered}"
+        return 0
+    fi
 
-# --- 4. Pasang aplikasi (hanya jika berbeda) ---
-app_changed=0
-if [ -f "${APP_SRC}" ]; then
-  if ! run_root cmp -s "${APP_SRC}" "${APP_FILE}"; then
-    run_root install -o webapp -g webapp -m 0640 "${APP_SRC}" "${APP_FILE}"
-    app_changed=1
-    success "app.py dipasang/diperbarui di ${APP_FILE}"
-  else
-    info "app.py sudah sesuai"
-  fi
-else
-  warn "${APP_SRC} tidak ditemukan di repositori"
-fi
+    if [[ -f "${NGINX_CONF_DST}" ]]; then
+        NGINX_BACKUP="$(mktemp)"
+        cp -p "${NGINX_CONF_DST}" "${NGINX_BACKUP}"
+    fi
+    install -D -m 0644 -o root -g root "${rendered}" "${NGINX_CONF_DST}"
+    relabel_selinux "${NGINX_CONF_DST}"
+    rm -f "${rendered}"
+    NGINX_CHANGED=1
+    log_success "Konfigurasi Nginx diperbarui."
+}
 
-# --- 5. Jalankan service ---
-if run_root test -f "${APP_FILE}"; then
-  run_root systemctl enable --now webapp.service
-  if [ "${unit_changed}" -eq 1 ] || [ "${app_changed}" -eq 1 ]; then
-    run_root systemctl restart webapp.service
-  fi
-else
-  run_root systemctl enable webapp.service
-  warn "${APP_FILE} belum ada, webapp.service belum dijalankan"
-fi
+# nginx -t WAJIB lolos sebelum reload; jika gagal, konfigurasi lama dipulihkan.
+validate_nginx() {
+    if nginx -t >/dev/null 2>&1; then
+        log_success "nginx -t lolos."
+        if [[ -n "${NGINX_BACKUP}" ]]; then
+            rm -f "${NGINX_BACKUP}"
+        fi
+        return 0
+    fi
+    log_error "nginx -t GAGAL:"
+    nginx -t >&2 || true
+    if [[ -n "${NGINX_BACKUP}" ]]; then
+        cp -p "${NGINX_BACKUP}" "${NGINX_CONF_DST}"
+        rm -f "${NGINX_BACKUP}"
+        log_warn "Konfigurasi Nginx lama dipulihkan; Nginx TIDAK di-reload."
+    fi
+    return 1
+}
 
-run_root systemctl reload nginx
-success "Deploy services selesai"
+apply_services() {
+    if [[ ${UNIT_CHANGED} -eq 1 ]]; then
+        systemctl daemon-reload
+    fi
+    systemctl enable webapp.service >/dev/null 2>&1 || true
+    if systemctl is-active --quiet webapp.service; then
+        if [[ ${APP_CHANGED} -eq 1 || ${UNIT_CHANGED} -eq 1 ]]; then
+            systemctl restart webapp.service
+            log_success "webapp.service di-restart."
+        else
+            log_info "webapp.service sudah aktif dan tidak berubah."
+        fi
+    else
+        systemctl start webapp.service
+        log_success "webapp.service dijalankan."
+    fi
+
+    systemctl enable nginx.service >/dev/null 2>&1 || true
+    if systemctl is-active --quiet nginx.service; then
+        if [[ ${NGINX_CHANGED} -eq 1 ]]; then
+            systemctl reload nginx.service
+            log_success "Nginx di-reload."
+        else
+            log_info "Nginx sudah aktif dan tidak berubah."
+        fi
+    else
+        systemctl start nginx.service
+        log_success "Nginx dijalankan."
+    fi
+}
+
+main() {
+    deploy_app
+    deploy_unit
+    deploy_error_page
+    disable_default_site
+    deploy_nginx_conf
+    validate_nginx || exit 1
+    apply_services
+    log_success "04_deploy_services selesai."
+}
+
+main "$@"
