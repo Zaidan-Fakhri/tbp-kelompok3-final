@@ -98,7 +98,7 @@ apply_extra_hardening() {
   [ -f /etc/sudoers ] && run chmod 0440 /etc/sudoers
 
   # 3. Mengunci akun sistem (UID < 1000 selain root)
-  while IFS: read -r username _ uid _ _ _ shell; do
+  while IFS=: read -r username _ uid _ _ _ shell; do
     if [ "$uid" -lt 1000 ] && [ "$username" != "root" ]; then
       run usermod -L "$username" 2>/dev/null || true
       if [ "$shell" != "/usr/sbin/nologin" ] && [ "$shell" != "/bin/false" ]; then
@@ -113,7 +113,13 @@ main() {
     rhel|rocky|almalinux|fedora) configure_firewall_rhel; configure_selinux ;;
     ubuntu|debian) configure_firewall_debian ;;
   esac
-  configure_db_bind
+  # bind-address dikelola modul 05 (menghapus dan menulis ulang direktif di semua file .cnf).
+  # Jika 03 ikut menulis, kedua modul saling menimpa dan MariaDB di-restart tiap deploy.
+  if [ -f "${DEPLOY_ROOT}/scripts/05_network_isolation.sh" ]; then
+    info "bind-address dikelola modul 05; dilewati di modul 03."
+  else
+    configure_db_bind
+  fi
   apply_extra_hardening
   ok "Konfigurasi keamanan selesai."
 }
